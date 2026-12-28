@@ -20,6 +20,7 @@
   const STEP = { kcal: 50, protein: 5, goal: 1 };
   const LIMIT = { kcal: [800, 6000], protein: [30, 400], goal: [80, 500] };
   const KIND = { ONBOARD: 'New client', CHANGE: 'Calorie change', FOOD: 'Meal plan', SUPP: 'Supplement', LABS: 'New labs', 'RED FLAG': 'Red flag' };
+  const ICON = { ONBOARD: 'list', CHANGE: 'scale', FOOD: 'plate', SUPP: 'supp', LABS: 'labs', 'RED FLAG': 'flag' };
 
   const $ = id => document.getElementById(id);
   const app = $('app'), dlg = $('dlg');
@@ -28,6 +29,7 @@
     key: null, saved: true, note: '',
     list: null, mode: '', clients: null, clientsAt: 0, find: '',
     tab: 'you',       // you | all
+    bare: false,      // nothing drawn yet but "Getting your list"
     cur: '',          // the card he's on
     on: null,         // the card drawn on the screen, { rq, sig, of (the answer it had), name, asks }: the only one his buttons answer
     picked: false,    // he opened it himself (so a refresh doesn't move him off it)
@@ -70,6 +72,9 @@
     if (Array.isArray(kid)) kid.forEach(k => put(el, k));
     else if (kid !== null && kid !== undefined && kid !== false && kid !== '') el.append(kid);
   }
+  /** A picture only: style.css draws it, and it says nothing to a screen reader. */
+  const pic = cls => h('i', { class: cls, 'aria-hidden': 'true' });
+  const ico = x => pic('ico i-' + (ICON[x.type] || 'list'));
   const btn = (text, fn, cls, more) => h('button', Object.assign({ type: 'button', class: cls || '', on: { click: fn } }, more || {}), text);
 
   const naps = new Set();
@@ -821,7 +826,7 @@
   const busy = () => dlg.open || typing() || finger();
   /** Draws again, or as soon as he's done with what he's doing. */
   function redraw() {
-    if (!busy()) { draw(true); return; }
+    if (!busy() || S.bare) { draw(true); return; }
     S.stale = true;
     paint();
     if (typing() && !dlg.open && !S.down) around();
@@ -841,9 +846,10 @@
 
   /** On a phone the keyboard covers the bottom of the page, or pushes these buttons up over the number he's typing. So while he types one, only Approve shows,
    *  right on top of the keyboard, with the message above it when something's wrong. It never covers the row he's typing in, and nothing else on the page moves. */
-  let liftT = 0;
+  let liftT = 0, riseT = 0, wasUp = false;
   const view = window.visualViewport; // what the keyboard leaves of the page
-  const board = () => !!view && typing() && !dlg.open && !!document.activeElement.closest('.step') && view.scale <= 1.05 && window.innerHeight - view.height >= 120; // he types a number, and the keyboard is up
+  const keys = () => !!view && view.scale <= 1.05 && document.documentElement.clientHeight - view.height >= 120; // the keyboard is up. Not innerHeight: near the end of the page an iPhone shrinks that one too
+  const board = () => keys() && typing() && !dlg.open && !!document.activeElement.closest('.step'); // he types a number, and the keyboard is up
   function lift() {
     const m = $('main'), bar = m && m.closest('.act'), a = document.activeElement;
     if (!bar) return;
@@ -864,6 +870,30 @@
     const bar = app.querySelector('.act');
     if (bar) { bar.style.transform = ''; bar.style.clipPath = board() ? 'inset(100%)' : ''; }
     if (typing()) liftIn(150);
+    if (riseT) rise();
+  }
+  /** The keyboard just closed: an iPhone can leave these buttons painted where they stood, halfway up the screen, until something on the page moves. So something does. */
+  function shut() {
+    const was = wasUp, bar = app.querySelector('.act');
+    wasUp = keys();
+    if (!was || wasUp || !bar) return;
+    bar.style.bottom = '1px';
+    requestAnimationFrame(() => requestAnimationFrame(() => { bar.style.bottom = ''; }));
+  }
+  /** Signing in: his photo sits on top, so a phone's keyboard can come up right over the box. The page slides up until the button shows too, as far as the box he's in allows.
+   *  Only once the phone is done with its own sliding, or the two add up. */
+  function rise() {
+    clearTimeout(riseT);
+    riseT = 0;
+    const form = app.querySelector('.gate form'), a = document.activeElement;
+    if (!form || !form.contains(a)) return;
+    riseT = setTimeout(() => {
+      riseT = 0;
+      if (finger()) { rise(); return; }
+      if (!keys() || document.activeElement !== a) return;
+      const slid = window.scrollY - view.pageTop, by = Math.min(form.getBoundingClientRect().bottom + 12 + slid - view.height, a.getBoundingClientRect().top - 40 + slid); // in the page's own measure, like above
+      if (by > 1) window.scrollBy(0, by);
+    }, 400);
   }
   function draw(still) {
     S.stale = false;
@@ -875,6 +905,7 @@
       tell({ text: nick(it.name) + "'s card just changed" + (dirty(it) ? ', so check the numbers again.' : '.'), show: 9000 });
     }
     if (it && (!was || was.rq !== it.rq || was.sig !== it.sig)) S.lockUntil = performance.now() + LOCK_MS; // a different card under his finger
+    S.bare = !!S.key && !S.list; // then there's nothing to keep still for him
     app.className = 'app' + (S.key ? (S.tab === 'all' ? ' all' : '') : ' door');
     const parts = S.key ? (S.list ? (S.tab === 'all' ? allView() : youView(!still)) : waitView()) : doorView();
     app.replaceChildren();
@@ -905,7 +936,7 @@
   function topBar() {
     const n = yours().length;
     const tab = (id, text) => btn(text, () => { if (S.tab === id) return; S.tab = id; S.find = ''; if (id === 'you' && !card(S.cur)) settle(); draw(); window.scrollTo(0, 0); if (id === 'all') loadClients(); }, '', { 'aria-pressed': S.tab === id });
-    return h('header', { class: 'bar' }, h('h1', null, n ? n + ' waiting' : 'Sign-offs'), h('div', { class: 'tabs', role: 'group', 'aria-label': 'Show' }, tab('you', 'Waiting'), tab('all', 'All clients')));
+    return h('header', { class: 'bar' }, pic('mk'), h('h1', null, n ? [h('em', null, n), ' waiting'] : 'Sign-offs'), h('div', { class: 'tabs', role: 'group', 'aria-label': 'Show' }, tab('you', 'Waiting'), tab('all', 'All clients')));
   }
   const practice = () => (S.list && S.list.mode === 'TEST' ? h('div', { class: 'practice' }, h('span', null, h('b', null, 'Practice round.'), " Made-up clients, and nothing gets sent."), btn('Start over', () => { blank(); load('list', { fresh: 1 }); })) : null);
 
@@ -939,7 +970,7 @@
     const n = done().length, rest = items().length, stuck = unsent(true), back = Object.keys(S.taking).length;
     if (back || unsent()) return h('section', { class: 'clear' }, h('h2', { class: 'plain' }, stuck ? 'Not sent yet' : back ? 'Taking it back' : 'Saving'),
       h('p', null, stuck ? "Keep this page open. It sends by itself once it gets through." : 'One moment.'));
-    return h('section', { class: 'clear' }, h('h2', null, 'All clear'),
+    return h('section', { class: 'clear yay' }, pic('pic'), h('h2', null, 'All ', h('em', null, 'clear')),
       h('p', null, (n ? n + ' done today. ' : '') + (rest ? 'Nothing is waiting on you. ' : '') + (S.list.mode === 'TEST' ? 'That was the practice round.' : 'Slack pings you when the next one lands.')));
   }
 
@@ -947,7 +978,7 @@
     const e = edit(it), f = it.facts || {}, d = it.decided, away = NUMBERS.indexOf(it.type) >= 0;
     const kind = it.type === 'CHANGE' && it.word === 'Goal weight' ? 'Goal weight change' : it.type === 'CHANGE' && /diet break|cycling/i.test(it.ask.kind) ? it.ask.kind : KIND[it.type] || it.word;
     const words = [];
-    (it.words || []).filter(w => w.l !== 'On master list').forEach(w => words.push(h('p', { class: 'note' }, w.l ? h('b', null, w.l + ' ') : '', w.t)));
+    (it.words || []).filter(w => w.l !== 'On master list').forEach(w => words.push(h('p', { class: 'note' + (/^Client (said|asked)$/.test(w.l) ? ' quote' : '') }, w.l ? h('b', null, w.l + ' ') : '', w.t)));
     const facts = [], chips = [];
     (it.checks || []).forEach(c => { if (c.s === 'bad' || c.s === 'warn') chips.push([c.s, c.t]); else if (c.s === 'wait') chips.push(['info', c.t]); else facts.push([c.s, c.t]); });
     if (it.type === 'ONBOARD' && f.app && it.now && !has(it.now.kcal)) chips.push(['warn', 'Already in the app: ' + numbersText(f.app)]);
@@ -956,12 +987,14 @@
     const loose = e.draft && e.draft !== e.note;
     const other = (it.read || []).filter(x => !/^(Calories|Protein|Goal weight|Start)\b/.test(x)).map(x => x.replace(/ \(missing\)$/, ' left blank'));
     const links = [link(it.fm, 'Open in FitMetrics'), link(it.link, 'Open the card in Slack')].filter(Boolean);
-    const el = h('article', { class: 'card' + (slide ? ' in' : ''), 'data-rq': it.rq },
+    const el = h('article', { class: 'card' + (slide ? ' in' : '') + (it.type === 'RED FLAG' ? ' alert' : ''), 'data-rq': it.rq },
+      ico(it),
+      h('p', { class: 'kind' }, kind),
       h('h2', null, it.name),
-      h('p', { class: 'sub' }, kind + ' from ' + it.coach + ', ' + when(it.at), f.who ? h('br') : '', f.who || ''),
+      h('p', { class: 'sub' }, h('span', { class: 'from' }, 'From ' + it.coach + ', ' + when(it.at)), f.who ? h('br') : '', f.who || ''),
       it.flag && it.type !== 'RED FLAG' ? h('p', { class: 'flag' }, h('b', null, 'Red flag: '), it.flag) : '',
       d && (d.a === 'talk' || it.group === 'talk') && d.note && !d.waiting ? h('p', { class: 'said mine' }, h('b', null, 'You asked: '), d.note) : '',
-      it.said ? h('p', { class: 'said' }, h('b', null, it.said.by + ' answered: '), it.said.text) : '',
+      it.said ? h('p', { class: 'said quote' }, h('b', null, it.said.by + ' answered: '), it.said.text) : '',
       d && answered(it) ? h('p', { class: 'said mine' }, h('b', null, 'Your answer: '), standing(it)[1], d.at ? ', ' + when(d.at) : '', d.note && d.a !== 'talk' ? h('span', { class: 'q' }, '“' + d.note + '”') : '') : '',
       it.group === 'coach' ? h('p', { class: 'said' }, it.matchWhy || 'The bot asked ' + it.coach + ' for the ' + listOf(it.missing.map(x => x.toLowerCase())) + (it.askedAt ? ' ' + when(it.askedAt) : '') + '. If you already know, fill it in yourself.') : '',
       it.ask.text ? h('p', { class: 'what' }, it.ask.text) : '',
@@ -1045,14 +1078,22 @@
     if (pts.length < 2) return null;
     const from = pts[0][0], to = pts[pts.length - 1][0], n = to - from, none = n + 1 - pts.length, since = avg.length - 1 - to;
     const lo = Math.min.apply(null, pts.map(p => p[1])) - 0.6, hi = Math.max.apply(null, pts.map(p => p[1])) + 0.6;
-    const NS = 'http://www.w3.org/2000/svg', svg = document.createElementNS(NS, 'svg'), line = document.createElementNS(NS, 'polyline');
+    const NS = 'http://www.w3.org/2000/svg', svg = document.createElementNS(NS, 'svg');
+    const at = pts.map(p => [(8 + (p[0] - from) * 284 / n).toFixed(1), (7 + (hi - p[1]) * 44 / (hi - lo)).toFixed(1)]);
+    const add = (tag, k, v, cls) => { const x = document.createElementNS(NS, tag); x.setAttribute(k, v); if (cls) x.setAttribute('class', cls); svg.append(x); };
+    const dots = a => a.map(p => 'M' + p.join(' ') + 'h.01').join(''); // a line with no length and round ends: stays a circle however wide the picture gets
     svg.setAttribute('viewBox', '0 0 300 58');
     svg.setAttribute('preserveAspectRatio', 'none');
     svg.setAttribute('aria-hidden', 'true');
-    line.setAttribute('points', pts.map(p => (8 + (p[0] - from) * 284 / n).toFixed(1) + ',' + (7 + (hi - p[1]) * 44 / (hi - lo)).toFixed(1)).join(' '));
-    svg.append(line);
-    return h('div', { class: 'trend' }, svg, h('p', null, 'Weekly averages, ' + (n + 1) + ' weeks' + (none ? ' (' + none + ' without a weigh-in)' : '') + ': ' + F(pts[0][1]) + ' to ' + F(pts[pts.length - 1][1]) + ' lbs.'
-      + (pts.length > 3 ? ' The last 3: ' + pts.slice(-3).map(p => F(p[1])).join(', ') + '.' : '') + (since ? since === 1 ? ' No weigh-ins last week.' : ' No weigh-ins in the ' + since + ' weeks after that.' : '')));
+    add('polyline', 'points', at.map(p => p.join(',')).join(' '));
+    add('path', 'd', dots(at.slice(0, -1)), 'dot');
+    add('path', 'd', dots(at.slice(0, -1)), 'hole');
+    add('path', 'd', dots(at.slice(-1)), 'end');
+    return h('div', { class: 'trend' }, h('span', { 'aria-hidden': 'true' }, F(pts[0][1])), svg, h('span', { class: 'z', 'aria-hidden': 'true' }, F(pts[pts.length - 1][1]), h('small', null, ' lbs')), h('p', null, [
+      'Weekly averages, ' + (n + 1) + ' weeks' + (none ? ' (' + none + ' without a weigh-in)' : '') + ': ' + F(pts[0][1]) + ' to ' + F(pts[pts.length - 1][1]) + ' lbs.',
+      pts.length > 3 && 'The last 3: ' + pts.slice(-3).map(p => F(p[1])).join(', ') + '.',
+      since && (since === 1 ? 'No weigh-ins last week.' : 'No weigh-ins in the ' + since + ' weeks after that.'),
+    ].filter(Boolean).map((x, i) => [i ? ' ' : '', h('span', null, x)]))); // each sentence stays in one piece where it fits
   }
 
   /** The message above the buttons. boxed: his cursor is in a box, where a phone's keyboard can hide it, so its time starts again after that. */
@@ -1088,7 +1129,7 @@
   function listsView(it) {
     const you = yours(), talk = items().filter(x => x.group === 'talk'), coach = items().filter(x => x.group === 'coach'), d = done();
     const small = x => h('small', null, KIND[x.type] || x.word);
-    const row = (x, tone, text, more) => h('li', { 'aria-current': x.rq === S.cur && it === x ? 'true' : null }, btn([h('b', null, x.name, small(x)), h('span', { class: tone }, text)], () => go(x.rq), 'row'), more || '');
+    const row = (x, tone, text, more) => h('li', { 'aria-current': x.rq === S.cur && it === x ? 'true' : null }, btn([ico(x), h('b', null, x.name, small(x)), h('span', { class: tone }, text)], () => go(x.rq), 'row'), more || '');
     const open = (x, tone, text) => (trouble(x) ? row(x, 'bad', standing(x)[1]) : row(x, tone, text)); // still open, but the app needs a look
     const group = (title, rows, cls) => (rows.length ? h('section', { class: cls || '' }, h('h3', null, title), h('ul', { class: 'log' }, rows)) : '');
     return h('div', { class: 'lists' },
@@ -1099,7 +1140,7 @@
         const s = standing(x), w = x.decided && x.decided.waiting, can = undoable(x), clockOn = w && !S.out[x.rq] && !S.taking[x.rq];
         return row(x, s[0], [s[1], clockOn ? [h('br'), h('small', { 'data-left': x.rq, 'data-open': can ? '1' : null }, countdown(x.decided))] : ''],
           S.taking[x.rq] ? btn('Taking it back', null, 'side', { disabled: true }) : can ? btn('Undo', () => undo(x.rq, x.decided.id), 'side') : w ? '' : btn('Change', () => go(x.rq), 'side'));
-      })),
+      }), 'did'),
       foot());
   }
   /** What signing out does to what's still on its way. */
@@ -1117,7 +1158,7 @@
     if (!r.clients.length) { out.push(h('p', { class: 'load' }, 'Nothing here yet. Coach clients show up after the check that runs at 11 tonight.'), h('div', { class: 'lists' }, foot()), h('footer', { class: 'act' }, toastView())); return out; }
     const ok = r.clients.filter(c => c.s === 'ok').length, bad = r.clients.filter(c => c.s === 'bad').length;
     out.push(h('p', { class: 'sub lead' }, "What you signed off, and whether the app agrees. " + (r.checked ? 'Checked ' + when(r.checked) + '.' : 'The first check runs tonight.')));
-    out.push(h('p', { class: 'tally' }, h('span', { class: 'ok' }, ok + (ok === 1 ? ' matches' : ' match')), bad ? h('span', { class: 'bad' }, bad + (bad === 1 ? " doesn't" : " don't")) : '', r.clients.length - ok - bad ? h('span', null, r.clients.length - ok - bad + ' with nothing to compare') : ''));
+    out.push(h('p', { class: 'tally' }, h('span', { class: 'ok' }, h('b', null, ok), ok === 1 ? ' matches' : ' match'), bad ? h('span', { class: 'bad' }, h('b', null, bad), bad === 1 ? " doesn't" : " don't") : '', r.clients.length - ok - bad ? h('span', null, h('b', null, r.clients.length - ok - bad), ' with nothing to compare') : ''));
     if (r.clients.length > 8) {
       const box = h('input', { type: 'search', id: 'find', placeholder: 'Find a client', 'aria-label': 'Find a client', autocomplete: 'off', enterkeyhint: 'search' });
       box.value = S.find;
@@ -1140,8 +1181,8 @@
   }
 
   function waitView() {
-    if (S.err === 'off') return [h('section', { class: 'clear' }, h('h2', { class: 'plain' }, 'Switched off'), h('p', null, S.offMsg || ''), S.left.concat(unsent() ? unsent(false, true) + '.' : [], untaken() ? untaken(false, true) + '.' : []).map(x => h('p', null, x)), btn('Try again', () => { S.err = ''; draw(); load(); }, 'again'))];
-    if (S.err) return [h('section', { class: 'clear' }, h('h2', { class: 'plain' }, "Can't get in touch"), h('p', null, S.err + ' Replying ok in the Slack thread still works.'), btn('Try again', () => { S.err = ''; draw(); load(); }, 'again'))];
+    if (S.err === 'off') return [h('section', { class: 'clear alone' }, h('h2', { class: 'plain' }, 'Switched off'), h('p', null, S.offMsg || ''), S.left.concat(unsent() ? unsent(false, true) + '.' : [], untaken() ? untaken(false, true) + '.' : []).map(x => h('p', null, x)), btn('Try again', () => { S.err = ''; draw(); load(); }, 'again'))];
+    if (S.err) return [h('section', { class: 'clear alone' }, h('h2', { class: 'plain' }, "Can't get in touch"), h('p', null, S.err + ' Replying ok in the Slack thread still works.'), btn('Try again', () => { S.err = ''; draw(); load(); }, 'again'))];
     return [h('p', { class: 'load' }, S.slow ? 'Google is waking up. One more moment…' : 'Getting your list…')];
   }
 
@@ -1171,6 +1212,8 @@
         S.door = '';
         S.note = '';
         remember(r.t);
+        const up = keys(), top = () => { if (keys()) return; view.removeEventListener('resize', top); window.scrollTo(0, 0); }; // the page slid up for the keyboard: his list starts at the top
+        if (up) view.addEventListener('resize', top);
         draw();
         start();
         return;
@@ -1179,8 +1222,9 @@
       goBtn.textContent = setup ? 'Save it and open the page' : 'Sign in';
       msg.textContent = r.msg || 'Something went wrong. Try again.';
       pass.select();
+      rise();
     });
-    return [h('section', { class: 'gate' }, h('h1', null, 'Sign-offs'), h('p', { class: 'sub' }, setup ? 'Set your passphrase. This signs out every other device.' : 'It stays signed in after this. On a phone, Slack, Safari and the home screen each ask once.'), form,
+    return [h('section', { class: 'gate' + (setup ? ' setup' : '') }, pic('lg'), pic('hero'), h('h1', null, 'Sign-offs'), h('p', { class: 'sub' }, setup ? 'Set your passphrase. This signs out every other device.' : 'It stays signed in after this. On a phone, Slack, Safari and the home screen each ask once.'), form,
       btn(setup ? '‹ Back to signing in' : 'First time here, or forgot it?', () => { S.door = setup ? '' : 'setup'; S.note = ''; draw(); }, 'add'))];
   }
 
@@ -1265,12 +1309,14 @@
   window.addEventListener('online', wake);
   window.addEventListener('blur', () => { S.down = 0; });
   window.addEventListener('pointerdown', () => { S.down = Date.now(); }, true);
-  ['pointerup', 'pointercancel'].forEach(n => window.addEventListener(n, () => { S.down = 0; if (S.stale) catchUp(); }, true));
+  ['pointerup', 'pointercancel', 'click'].forEach(n => window.addEventListener(n, () => { S.down = 0; if (S.stale) catchUp(); }, true)); // click too: tap a box with its text selected and an iPhone never says the finger left
   window.addEventListener('beforeunload', ev => { if (unsent(true) || untaken(true)) { ev.preventDefault(); ev.returnValue = ''; } });
   window.addEventListener('hashchange', () => { if (fromLink() && S.key) load(); });
   window.addEventListener('scroll', duck, { passive: true });
+  window.addEventListener('resize', () => { const c = app.querySelector('.chips'); if (c && S.room.w !== c.clientWidth) c.style.minHeight = ''; }); // a new width: the tags wrap differently, so they let go of the room they held
   if (view) ['resize', 'scroll'].forEach(n => view.addEventListener(n, duck));
-  app.addEventListener('focusin', () => liftIn(150));
+  if (view) view.addEventListener('resize', () => { shut(); rise(); });
+  app.addEventListener('focusin', () => { liftIn(150); rise(); });
   app.addEventListener('focusout', () => liftIn(60));
   dlg.addEventListener('close', () => { if (S.stale) catchUp(); });
   dlg.addEventListener('click', ev => { if (ev.target === dlg) dlg.close(); });
